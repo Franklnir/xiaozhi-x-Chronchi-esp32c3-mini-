@@ -34,6 +34,7 @@ public:
     bool OpenAudioChannel() override;
     void CloseAudioChannel() override;
     bool IsAudioChannelOpened() const override;
+    bool IsNetworkBusy() const override;
 
 private:
     // Alive flag for safe scheduled callbacks - set to false in destructor
@@ -59,6 +60,7 @@ private:
     uint32_t local_sequence_;
     uint32_t remote_sequence_;
     esp_timer_handle_t reconnect_timer_;
+    std::atomic<int64_t> tls_busy_until_us_{0};
 
     bool StartMqttClient(bool report_error=false);
     void ParseServerHello(const cJSON* root);

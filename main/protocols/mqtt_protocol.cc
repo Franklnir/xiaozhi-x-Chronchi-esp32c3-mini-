@@ -5,6 +5,7 @@
 #include "youtube_audio_poller.h"
 
 #include <esp_log.h>
+#include <esp_heap_caps.h>
 #include <cstring>
 #include <cstdlib>
 #include <cstdint>
@@ -172,19 +173,43 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
         broker_address = endpoint_host;
     }
     ESP_LOGI(TAG, "MQTT connect target: host=%s, port=%d", broker_address.c_str(), broker_port);
+    // Pause WakeNet during TLS handshake and initial post-connect MCP burst so mbedTLS
+    // has contiguous internal SRAM (avoids -0x7F00 alloc failure on ESP32-C3).
+    auto& app = Application::GetInstance();
+    tls_busy_until_us_.store(esp_timer_get_time() + 15000000LL);
+    if (app.GetAudioService().IsWakeWordRunning()) {
+        app.GetAudioService().EnableWakeWordDetection(false);
+    }
     if (!mqtt_->Connect(broker_address, broker_port, client_id, username, password)) {
+        tls_busy_until_us_.store(0);
         ESP_LOGE(TAG, "Failed to connect to endpoint, code=%d", mqtt_->GetLastError());
         SetError(Lang::Strings::SERVER_NOT_CONNECTED);
         return false;
     }
 
+    tls_busy_until_us_.store(esp_timer_get_time() + 3500000LL);
     ESP_LOGI(TAG, "Connected to endpoint");
     return true;
 }
 
+bool MqttProtocol::IsNetworkBusy() const {
+    return esp_timer_get_time() < tls_busy_until_us_.load();
+}
+
 bool MqttProtocol::SendText(const std::string& text) {
-    if (publish_topic_.empty()) {
+    if (publish_topic_.empty() || mqtt_ == nullptr || !mqtt_->IsConnected()) {
+        ESP_LOGW(TAG, "Skip SendText: MQTT not connected");
         return false;
+    }
+    auto& app = Application::GetInstance();
+    size_t free_heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t largest_block = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (app.GetAudioService().IsWakeWordRunning() &&
+        (free_heap < 26000 || largest_block < 8192)) {
+        ESP_LOGI(TAG, "Pausing WakeNet for MQTT TLS publish (free=%u, largest=%u)",
+                 static_cast<unsigned>(free_heap), static_cast<unsigned>(largest_block));
+        tls_busy_until_us_.store(esp_timer_get_time() + 2000000LL);
+        app.GetAudioService().EnableWakeWordDetection(false);
     }
     if (!mqtt_->Publish(publish_topic_, text)) {
         ESP_LOGE(TAG, "Failed to publish message: %s", text.c_str());

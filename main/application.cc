@@ -563,6 +563,8 @@ void Application::Run() {
             }
 
             if (GetDeviceState() == kDeviceStateIdle &&
+                (clock_ticks_ % 4 == 0) &&
+                (!protocol_ || !protocol_->IsNetworkBusy()) &&
                 !youtube_song_requested_ &&
                 !song_confirmation_pending_ &&
                 !YouTubeAudioPoller::GetInstance().IsPlaying() &&
@@ -1816,7 +1818,9 @@ void Application::HandleStateChangedEvent() {
                 display->SetStatus(Lang::Strings::STANDBY);
                 display->SetEmotion("neutral");
                 display->SetFaceState(FaceState::Idle);
-                audio_service_.EnableWakeWordDetection(true);
+                if (!protocol_ || !protocol_->IsNetworkBusy()) {
+                    audio_service_.EnableWakeWordDetection(true);
+                }
             }
             break;
         case kDeviceStateConnecting:
